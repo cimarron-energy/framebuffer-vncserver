@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 
 #include <unistd.h>
 #include <sys/mman.h>
@@ -587,7 +588,33 @@ a press and release of button 5.
 
 /* Single-client mode: reject additional connections while one is active. */
 static int active_client_count = 0;
+static volatile sig_atomic_t disconnect_requested = 0;
 static void client_gone_hook(rfbClientPtr cl);
+
+static void request_client_disconnect(int signum)
+{
+    UNUSED(signum);
+    disconnect_requested = 1;
+}
+
+static void disconnect_clients_if_requested(void)
+{
+    if (!disconnect_requested)
+        return;
+    disconnect_requested = 0;
+
+    rfbClientIteratorPtr iterator = rfbGetClientIterator(server);
+    if (!iterator) {
+        error_print("Cannot disconnect clients: failed to create client iterator\n");
+        return;
+    }
+
+    info_print("Disconnecting VNC clients on local request\n");
+    rfbClientPtr client;
+    while ((client = rfbClientIteratorNext(iterator)) != NULL)
+        rfbCloseClient(client);
+    rfbReleaseClientIterator(iterator);
+}
 
 static enum rfbNewClientAction new_client_hook(rfbClientPtr cl)
 {
@@ -1018,6 +1045,7 @@ void print_usage(char **argv)
                "-R degrees: touchscreen rotation, default is same as framebuffer rotation\n"
                "-F FPS: Maximum target FPS, default is 10\n"
                "-v: verbose\n"
+               "Send SIGUSR1 to the running server to disconnect clients without exiting.\n"
                "-h: print this help\n",
                *argv);
 }
@@ -1167,6 +1195,16 @@ int main(int argc, char **argv)
         return write_password_hash_file(writeHashFile);
     }
 
+    struct sigaction disconnect_action;
+    memset(&disconnect_action, 0, sizeof(disconnect_action));
+    disconnect_action.sa_handler = request_client_disconnect;
+    disconnect_action.sa_flags = SA_RESTART;
+    sigemptyset(&disconnect_action.sa_mask);
+    if (sigaction(SIGUSR1, &disconnect_action, NULL) < 0) {
+        error_print("Cannot install disconnect signal handler: %s\n", strerror(errno));
+        return EXIT_FAILURE;
+    }
+
     /* Initialize GnuTLS only when starting the server (not needed for -W mode). */
     if (tls_init_global() != 0) {
         error_print("failed to initialize GnuTLS\n");
@@ -1230,6 +1268,7 @@ int main(int argc, char **argv)
         rfbRunEventLoop(server, 100 * 1000, TRUE);
         while (rfbIsActive(server))
         {
+            disconnect_clients_if_requested();
             if (server->clientHead != NULL)
                 update_screen();
 

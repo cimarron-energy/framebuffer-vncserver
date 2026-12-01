@@ -75,6 +75,34 @@ sudo systemctl enable fbvnc.service
 sudo systemctl start fbvnc.service
 ```
 
+## Disconnect the current client
+
+The server handles `SIGUSR1` by closing its client connections without exiting
+or restarting the listener. The single-client limit remains enabled. A new
+client can connect once the old session has finished cleaning up.
+
+On an ArcFlex HMI, send the command locally:
+
+```shell
+systemctl kill --kill-who=main --signal=SIGUSR1 fbvncserver.service
+```
+
+For the example service above, use `fbvnc.service` instead. For a manually
+started server, use `kill -USR1 <server-pid>` with its specific process ID.
+No connected client is also a valid case; the server keeps listening.
+
+Only send this signal after deploying a binary with this handler: older
+versions terminate on `SIGUSR1`. Threaded TLS builds must also include the
+LibVNCServer fix that defers TLS destruction until client I/O threads have
+stopped.
+
+The signal handler only records the request; the main loop closes clients
+through LibVNCServer and leaves session cleanup to the library. It does not
+reset the single-client counter prematurely.
+
+This adds the server-side command only. The HMI must invoke it when applying
+a management address change to disconnect the old session automatically.
+
 ## Vfb test
 
 Linux Virtual Frame Buffer kernel object (vfb.ko) is used for this test.
