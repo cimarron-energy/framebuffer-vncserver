@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 
 #include <unistd.h>
 #include <sys/mman.h>
@@ -49,6 +50,7 @@
 
 #include "touch.h"
 #include "mouse.h"
+#include "virtualmouse.h"
 #include "keyboard.h"
 #include "logging.h"
 
@@ -64,6 +66,7 @@ static char fb_device[256] = "/dev/fb0";
 static char touch_device[256] = "/dev/input/event1";
 static char kbd_device[256] = "/dev/input/event0";
 static char mouse_device[256] = "";
+static int use_virtual_mouse = 0;
 
 static struct fb_var_screeninfo var_scrinfo;
 static struct fb_fix_screeninfo fix_scrinfo;
@@ -583,11 +586,43 @@ a press and release of button 5.
     injectMouseEvent(&var_scrinfo, buttonMask, x, y);
 }
 
+static void ptrevent_virtual_mouse(int buttonMask, int x, int y, rfbClientPtr cl)
+{
+    UNUSED(cl);
+    injectVirtualMouseEvent(&var_scrinfo, buttonMask, x, y);
+}
+
 /*****************************************************************************/
 
 /* Single-client mode: reject additional connections while one is active. */
 static int active_client_count = 0;
+static volatile sig_atomic_t disconnect_requested = 0;
 static void client_gone_hook(rfbClientPtr cl);
+
+static void request_client_disconnect(int signum)
+{
+    UNUSED(signum);
+    disconnect_requested = 1;
+}
+
+static void disconnect_clients_if_requested(void)
+{
+    if (!disconnect_requested)
+        return;
+    disconnect_requested = 0;
+
+    rfbClientIteratorPtr iterator = rfbGetClientIterator(server);
+    if (!iterator) {
+        error_print("Cannot disconnect clients: failed to create client iterator\n");
+        return;
+    }
+
+    info_print("Disconnecting VNC clients on local request\n");
+    rfbClientPtr client;
+    while ((client = rfbClientIteratorNext(iterator)) != NULL)
+        rfbCloseClient(client);
+    rfbReleaseClientIterator(iterator);
+}
 
 static enum rfbNewClientAction new_client_hook(rfbClientPtr cl)
 {
@@ -604,6 +639,8 @@ static enum rfbNewClientAction new_client_hook(rfbClientPtr cl)
 
 static void client_gone_hook(rfbClientPtr cl)
 {
+    if (use_virtual_mouse)
+        releaseVirtualMouseButtons();
     if (active_client_count > 0)
         active_client_count--;
     info_print("Client disconnected: %s\n", cl->host);
@@ -669,7 +706,7 @@ static void init_fb_server(int argc, char **argv, rfbBool enable_touch, rfbBool 
 
     if (enable_mouse)
     {
-        server->ptrAddEvent = ptrevent_mouse;
+        server->ptrAddEvent = use_virtual_mouse ? ptrevent_virtual_mouse : ptrevent_mouse;
     }
     
 
@@ -1006,7 +1043,7 @@ static void update_screen(void)
 
 void print_usage(char **argv)
 {
-    info_print("%s [-f device] [-p port] [-t touchscreen] [-m mouse] [-k keyboard] [-r rotation] [-R touchscreen rotation] [-F FPS] [-H hashfile] [-W hashfile] [-v] [-h]\n"
+    info_print("%s [-f device] [-p port] [-t touchscreen] [-m mouse] [-M] [-k keyboard] [-r rotation] [-R touchscreen rotation] [-F FPS] [-H hashfile] [-W hashfile] [-v] [-h]\n"
                "-p port: VNC port, default is 5900\n"
                "-H hashfile: Argon2id password hash file (enables VeNCrypt Plain auth)\n"
                "-W hashfile: read password from stdin, write Argon2id hash to file, and exit\n"
@@ -1014,10 +1051,12 @@ void print_usage(char **argv)
                "-k device: keyboard device node (example: /dev/input/event0)\n"
                "-t device: touchscreen device node (example:/dev/input/event2)\n"
                "-m device: mouse device node (example:/dev/input/event2)\n"
+               "-M: create a virtual VNC mouse using /dev/uinput\n"
                "-r degrees: framebuffer rotation, default is 0\n"
                "-R degrees: touchscreen rotation, default is same as framebuffer rotation\n"
                "-F FPS: Maximum target FPS, default is 10\n"
                "-v: verbose\n"
+               "Send SIGUSR1 to the running server to disconnect clients without exiting.\n"
                "-h: print this help\n",
                *argv);
 }
@@ -1119,6 +1158,9 @@ int main(int argc, char **argv)
                     if (argv[i])
                         strcpy(mouse_device, argv[i]);
                     break;                    
+                case 'M':
+                    use_virtual_mouse = 1;
+                    break;
                 case 'k':
                     i++;
                     strcpy(kbd_device, argv[i]);
@@ -1167,6 +1209,16 @@ int main(int argc, char **argv)
         return write_password_hash_file(writeHashFile);
     }
 
+    struct sigaction disconnect_action;
+    memset(&disconnect_action, 0, sizeof(disconnect_action));
+    disconnect_action.sa_handler = request_client_disconnect;
+    disconnect_action.sa_flags = SA_RESTART;
+    sigemptyset(&disconnect_action.sa_mask);
+    if (sigaction(SIGUSR1, &disconnect_action, NULL) < 0) {
+        error_print("Cannot install disconnect signal handler: %s\n", strerror(errno));
+        return EXIT_FAILURE;
+    }
+
     /* Initialize GnuTLS only when starting the server (not needed for -W mode). */
     if (tls_init_global() != 0) {
         error_print("failed to initialize GnuTLS\n");
@@ -1191,7 +1243,18 @@ int main(int argc, char **argv)
 
     rfbBool enable_touch = FALSE;
     rfbBool enable_mouse = FALSE;
-    if(strlen(touch_device) > 0 && strlen(mouse_device) > 0)
+    if (use_virtual_mouse)
+    {
+        if (strlen(mouse_device) > 0)
+        {
+            error_print("Cannot use both a virtual mouse and a mouse device.\n");
+            exit(EXIT_FAILURE);
+        }
+        if (!init_virtual_mouse(touch_rotate))
+            exit(EXIT_FAILURE);
+        enable_mouse = TRUE;
+    }
+    else if(strlen(touch_device) > 0 && strlen(mouse_device) > 0)
     {
         error_print("It can't using both mouse and touch device.\n");
         exit(EXIT_FAILURE);
@@ -1230,6 +1293,7 @@ int main(int argc, char **argv)
         rfbRunEventLoop(server, 100 * 1000, TRUE);
         while (rfbIsActive(server))
         {
+            disconnect_clients_if_requested();
             if (server->clientHead != NULL)
                 update_screen();
 
@@ -1244,4 +1308,5 @@ int main(int argc, char **argv)
     cleanup_fb();
     cleanup_kbd();
     cleanup_touch();
+    cleanup_virtual_mouse();
 }

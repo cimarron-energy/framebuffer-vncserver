@@ -59,11 +59,24 @@ Using qmake:
 	-k device: keyboard device node (example: /dev/input/event0)
 	-t device: touchscreen device node (example:/dev/input/event2)
 	-m device: mouse device node (example:/dev/input/event2)
+	-M: create a virtual VNC mouse using /dev/uinput instead of injecting touchscreen events
 	-r degrees: framebuffer rotation, default is 0
 	-R degrees: touchscreen rotation, default is same as framebuffer rotation
 	-F FPS: Maximum target FPS, default is 10
 	-v: verbose
 	-h: print this help
+
+The virtual mouse sends absolute pointer positions, buttons, and wheel events.
+It requires uinput and a desktop input handler configured for absolute mouse
+coordinates. It does not disable the physical touchscreen. If uinput setup
+fails, the server exits instead of silently starting without pointer input.
+
+Run the virtual mouse event tests on Linux with:
+
+```sh
+cc -std=gnu11 -Wall -Wextra -Werror tests/test_virtualmouse.c -o /tmp/test_virtualmouse
+/tmp/test_virtualmouse
+```
 
 ## Run on startup as service
 
@@ -74,6 +87,34 @@ sudo cp fbvnc.service /etc/systemd/system/
 sudo systemctl enable fbvnc.service
 sudo systemctl start fbvnc.service
 ```
+
+## Disconnect the current client
+
+The server handles `SIGUSR1` by closing its client connections without exiting
+or restarting the listener. The single-client limit remains enabled. A new
+client can connect once the old session has finished cleaning up.
+
+On an ArcFlex HMI, send the command locally:
+
+```shell
+systemctl kill --kill-who=main --signal=SIGUSR1 fbvncserver.service
+```
+
+For the example service above, use `fbvnc.service` instead. For a manually
+started server, use `kill -USR1 <server-pid>` with its specific process ID.
+No connected client is also a valid case; the server keeps listening.
+
+Only send this signal after deploying a binary with this handler: older
+versions terminate on `SIGUSR1`. Threaded TLS builds must also include the
+LibVNCServer fix that defers TLS destruction until client I/O threads have
+stopped.
+
+The signal handler only records the request; the main loop closes clients
+through LibVNCServer and leaves session cleanup to the library. It does not
+reset the single-client counter prematurely.
+
+This adds the server-side command only. The HMI must invoke it when applying
+a management address change to disconnect the old session automatically.
 
 ## Vfb test
 

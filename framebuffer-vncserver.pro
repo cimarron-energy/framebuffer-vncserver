@@ -7,6 +7,7 @@ SOURCES += src/framebuffer-vncserver.c
 SOURCES += src/keyboard.c
 SOURCES += src/touch.c
 SOURCES += src/mouse.c
+SOURCES += src/virtualmouse.c
 
 include(deployment.pri)
 qtcAddDeployment()
