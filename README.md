@@ -59,11 +59,24 @@ Using qmake:
 	-k device: keyboard device node (example: /dev/input/event0)
 	-t device: touchscreen device node (example:/dev/input/event2)
 	-m device: mouse device node (example:/dev/input/event2)
+	-M: create a virtual VNC mouse using /dev/uinput instead of injecting touchscreen events
 	-r degrees: framebuffer rotation, default is 0
 	-R degrees: touchscreen rotation, default is same as framebuffer rotation
 	-F FPS: Maximum target FPS, default is 10
 	-v: verbose
 	-h: print this help
+
+The virtual mouse sends absolute pointer positions, buttons, and wheel events.
+It requires uinput and a desktop input handler configured for absolute mouse
+coordinates. It does not disable the physical touchscreen. If uinput setup
+fails, the server exits instead of silently starting without pointer input.
+
+Run the virtual mouse event tests on Linux with:
+
+```sh
+cc -std=gnu11 -Wall -Wextra -Werror tests/test_virtualmouse.c -o /tmp/test_virtualmouse
+/tmp/test_virtualmouse
+```
 
 ## Run on startup as service
 
