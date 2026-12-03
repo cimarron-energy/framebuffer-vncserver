@@ -11,6 +11,8 @@ static struct input_event recorded[128];
 static size_t recorded_count;
 static int fail_create;
 
+int test_ioctl(int fd, unsigned long request, ...);
+
 #define open test_open
 #define ioctl test_ioctl
 #define write test_write
